@@ -35,7 +35,7 @@ El catálogo está en `publication_styles`. Cada estilo tiene nombre, descripci�
 
 `image_count` y `workflow_count` se calculan automáticamente desde esa configuración. La cantidad puede variar por estilo: 1, 3, 5, 10, 20 u otra dentro del límite operativo de 100 imágenes y 10 flujos por publicación. No se cambia la lógica de la plataforma para cambiar el número de imágenes.
 
-Actualmente solo está habilitado **Ópticas**, con cinco imágenes y el [workflow existente](https://linux.rapitools.com.ar/workflow/lX2QyjUQeZ45taHt). La antigua etiqueta «Mercado Libre» se reemplazó por «Ópticas»: un canal de venta no es lo mismo que un estilo de generación. Para añadir estilos o conectar más flujos, un administrador configura esta tabla; aún no hay editor de estilos en la interfaz.
+Actualmente solo está habilitado **Ópticas**, con seis archivos y el [workflow conectado](https://linux.rapitools.com.ar/workflow/lX2QyjUQeZ45taHt). La antigua etiqueta «Mercado Libre» se reemplazó por «Ópticas»: un canal de venta no es lo mismo que un estilo de generación. Para añadir estilos o conectar más flujos, un administrador configura esta tabla; aún no hay editor de estilos en la interfaz.
 
 Los usuarios autenticados solo pueden leer los metadatos del estilo. Los destinos de n8n y los planes se administran desde el backend; no se aceptan URLs de flujos arbitrarias enviadas por el navegador. Una categoría nula permite usar el estilo con cualquier categoría de producto. El inventario admite productos generales aunque aún no exista un estilo compatible.
 
@@ -45,7 +45,7 @@ Los usuarios autenticados solo pueden leer los metadatos del estilo. Los destino
 2. `ecommerce-control` valida el usuario, la propiedad del producto, el estilo y sus fotos originales. Prepara un plan con nombres de archivo únicos por publicación.
 3. `reserve_publication` reserva una publicación raíz en `generation_jobs` y una tarea en `generation_tasks` por flujo. Guarda una copia del nombre del estilo, de la cantidad esperada y de cada plan, de modo que futuros cambios de configuración no modifiquen el historial.
 4. Cada flujo recibe su propia tarea y un token aleatorio exclusivo. El endpoint `?action=context` verifica el token y entrega el contexto una sola vez. El contexto contiene `product`, `style`, `count`, `images` y `outputs` (rutas, URLs firmadas y brief de cada imagen).
-5. El flujo genera el plan recibido, sube cada PNG a su URL firmada y llama a `?action=callback` con su ID de tarea y token. El adaptador de ópticas itera el plan y no tiene un número de imágenes fijo.
+5. El flujo genera el plan recibido, sube cada PNG a su URL firmada y llama a `?action=callback` con su ID de tarea y token. El estilo Ópticas actual define seis salidas; otros estilos pueden definir su propio plan.
 6. Cada callback valida los archivos de su tarea. La publicación solo termina cuando todos sus flujos terminan; si alguno falla, se conserva el resultado parcial y se informa el error. Los callbacks repetidos no duplican imágenes.
 
 El contexto privilegiado de Postgres solo es ejecutable por `service_role`. Las solicitudes de usuario verifican su JWT con Auth y los callbacks verifican tokens exclusivos de tarea. El gateway JWT de la función está desactivado para admitir estos callbacks; la validación se realiza dentro de la función. No se comparte una clave administrativa con el frontend o n8n.
@@ -58,7 +58,7 @@ Originales: JPG, PNG o WebP, hasta 10 MB por archivo y 20 imágenes por selecci�
 
 El ZIP incluye las imágenes disponibles de la publicación y se descarga desde Storage con enlaces de cinco minutos. Para conjuntos grandes se divide en partes de aproximadamente 32 MB y la web ofrece un enlace por parte, evitando los límites de tamaño de Vercel y Storage.
 
-El modelo actual del flujo de ópticas es `gpt-image-2.5-sunburst`, salida 1024×1024. Se reutilizan referencias reales si el plan requiere más imágenes que las fotos disponibles. La portada contextual con vehículo y la evaluación automática de calidad del flujo original aún no están incorporadas; revisar fidelidad y requisitos del canal antes de publicar.
+El estilo Ópticas rápido identifica las fotos una sola vez con `gpt-4.1-mini`. Solicita cuatro composiciones simultáneas a `gpt-image-2.5-sunburst`, a 1024×1024 y calidad rápida (`low`), sin revisiones de IA ni regeneraciones automáticas. Construye la quinta imagen con un único auto ilustrado y el lado resaltado. Añade el logo pequeño original a las imágenes 2 a 5 y copia el logo centrado sobre blanco como sexto archivo. Necesita foto frontal, posterior real y vehículo(s); el lado debe figurar en título o descripción. La portada muestra la óptica grande delante y vehículos compatibles pequeños detrás, sin caja, textos añadidos ni logo. Revisar las imágenes antes de publicar. El tiempo real depende del proveedor; las pruebas simuladas no miden latencia de generación.
 
 ## Borrado
 
@@ -80,6 +80,6 @@ La prueba real previa de OP101629 produjo cinco PNG y un ZIP verificado; sus arc
 
 ## Despliegue
 
-La función Supabase vive en `supabase/functions/ecommerce-control/`. La fuente SDK de n8n está en `n8n/workflow.ts`. Ambas carpetas se validan aparte del compilador de Next.js. Las migraciones locales ya fueron aplicadas al proyecto remoto; no ejecutarlas nuevamente sobre la misma base.
+La función Supabase vive en `supabase/functions/ecommerce-control/`. La exportación vigente de n8n está en `n8n/workflow.json`; `n8n/workflow-legacy.ts` conserva la fuente anterior. El workflow remoto está publicado. El diseño anterior completó la prueba de seis archivos, callback y ZIP; la revisión actual pasó la prueba de composición 1126884 sin consumo adicional. Su prueba completa con IA queda pendiente de cargar un producto. Ambas carpetas se validan aparte del compilador de Next.js. Las migraciones locales ya fueron aplicadas al proyecto remoto; no ejecutarlas nuevamente sobre la misma base.
 
-Para Vercel, usar la carpeta que contiene `package.json` como raíz, framework Next.js, Node 22 y `npm run build`. Cargar las variables públicas de `.env.local` y el dominio final en `APP_URL`, y configurar el dominio en Supabase Auth. El despliegue en Vercel sigue pendiente. El asesor de Supabase informa que la protección contra contraseñas filtradas está desactivada; se administra en la configuración de Auth.
+Para Vercel, usar la carpeta que contiene `package.json` como raíz, framework Next.js, Node 22 y `npm run build`. Cargar las variables públicas de `.env.local` y el dominio final en `APP_URL`, y configurar el dominio en Supabase Auth. La web está desplegada en https://studioecommerceai.vercel.app con las variables públicas configuradas en producción. El asesor de Supabase informa que la protección contra contraseñas filtradas está desactivada; se administra en la configuración de Auth.
