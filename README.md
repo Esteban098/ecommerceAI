@@ -1,1 +1,85 @@
-# ecommerceAI
+# eCommerce AI
+
+Plataforma de stock, productos e imágenes. A partir de esa base, Studio AI permite crear publicaciones según un estilo configurado y sus flujos de n8n. La plataforma no impone cinco imágenes por publicación.
+
+Stack: Node 22+, Next.js, React, TypeScript y Supabase. Proyecto Supabase `vzcqtjiuwamjidqymvlt`.
+
+## Ejecutar
+
+```sh
+npm install
+npm run dev
+```
+
+Abrir http://localhost:3000. `.env.local` ya tiene la URL y la clave pública; no sobrescribirlo. Para otro entorno, copiar `.env.example` y completar `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY` y `APP_URL`. El nombre heredado `ANON_KEY` acepta la clave moderna `sb_publishable_...`. Las credenciales administrativas permanecen dentro de Supabase.
+
+La cuenta `larcher@ecommerce.com` está creada y confirmada. La contraseña no se guarda en el repositorio.
+
+## Estilos de publicación
+
+El catálogo está en `publication_styles`. Cada estilo tiene nombre, descripción, categoría opcional y `workflow_routes`, una lista de uno o varios flujos con su plan de salida:
+
+```json
+[
+  {
+    "id": "detalle",
+    "workflow": "opticas",
+    "webhook": "https://n8n.example.com/webhook/mi-flujo",
+    "outputs": [
+      {"slot": "principal", "brief": "Instrucción para la imagen principal"},
+      {"slot": "posterior", "brief": "Instrucción para una vista posterior real"}
+    ]
+  }
+]
+```
+
+`image_count` y `workflow_count` se calculan automáticamente desde esa configuración. La cantidad puede variar por estilo: 1, 3, 5, 10, 20 u otra dentro del límite operativo de 100 imágenes y 10 flujos por publicación. No se cambia la lógica de la plataforma para cambiar el número de imágenes.
+
+Actualmente solo está habilitado **Ópticas**, con cinco imágenes y el [workflow existente](https://linux.rapitools.com.ar/workflow/lX2QyjUQeZ45taHt). La antigua etiqueta «Mercado Libre» se reemplazó por «Ópticas»: un canal de venta no es lo mismo que un estilo de generación. Para añadir estilos o conectar más flujos, un administrador configura esta tabla; aún no hay editor de estilos en la interfaz.
+
+Los usuarios autenticados solo pueden leer los metadatos del estilo. Los destinos de n8n y los planes se administran desde el backend; no se aceptan URLs de flujos arbitrarias enviadas por el navegador. Una categoría nula permite usar el estilo con cualquier categoría de producto. El inventario admite productos generales aunque aún no exista un estilo compatible.
+
+## Ejecución
+
+1. La web envía el producto y `styleId` a su backend Node.
+2. `ecommerce-control` valida el usuario, la propiedad del producto, el estilo y sus fotos originales. Prepara un plan con nombres de archivo únicos por publicación.
+3. `reserve_publication` reserva una publicación raíz en `generation_jobs` y una tarea en `generation_tasks` por flujo. Guarda una copia del nombre del estilo, de la cantidad esperada y de cada plan, de modo que futuros cambios de configuración no modifiquen el historial.
+4. Cada flujo recibe su propia tarea y un token aleatorio exclusivo. El endpoint `?action=context` verifica el token y entrega el contexto una sola vez. El contexto contiene `product`, `style`, `count`, `images` y `outputs` (rutas, URLs firmadas y brief de cada imagen).
+5. El flujo genera el plan recibido, sube cada PNG a su URL firmada y llama a `?action=callback` con su ID de tarea y token. El adaptador de ópticas itera el plan y no tiene un número de imágenes fijo.
+6. Cada callback valida los archivos de su tarea. La publicación solo termina cuando todos sus flujos terminan; si alguno falla, se conserva el resultado parcial y se informa el error. Los callbacks repetidos no duplican imágenes.
+
+El contexto privilegiado de Postgres solo es ejecutable por `service_role`. Las solicitudes de usuario verifican su JWT con Auth y los callbacks verifican tokens exclusivos de tarea. El gateway JWT de la función está desactivado para admitir estos callbacks; la validación se realiza dentro de la función. No se comparte una clave administrativa con el frontend o n8n.
+
+Hay una publicación activa como máximo por producto y un límite transaccional de 20 publicaciones por hora y usuario. Ante recepción incierta, se mantiene la reserva para evitar duplicar cargos. Antes de liberar una tarea bloqueada administrativamente, comprobar que sus ejecuciones en n8n terminaron o fueron canceladas.
+
+## Imágenes y descargas
+
+Originales: JPG, PNG o WebP, hasta 10 MB por archivo y 20 imágenes por selección. Resultados: PNG de hasta 8 MB por imagen. Los buckets `product-images` y `product-exports` son privados. Las fotos de referencia tienen URLs firmadas de una hora.
+
+El ZIP incluye las imágenes disponibles de la publicación y se descarga desde Storage con enlaces de cinco minutos. Para conjuntos grandes se divide en partes de aproximadamente 32 MB y la web ofrece un enlace por parte, evitando los límites de tamaño de Vercel y Storage.
+
+El modelo actual del flujo de ópticas es `gpt-image-2.5-sunburst`, salida 1024×1024. Se reutilizan referencias reales si el plan requiere más imágenes que las fotos disponibles. La portada contextual con vehículo y la evaluación automática de calidad del flujo original aún no están incorporadas; revisar fidelidad y requisitos del canal antes de publicar.
+
+## Borrado
+
+Se pueden borrar productos de forma individual o masiva (hasta 100 seleccionados), y sus imágenes generadas individualmente, por selección o como conjunto. Siempre se pide confirmación; no hay papelera. El borrado usa Storage API para limpiar archivos, carpetas anidadas y ZIP, y después elimina los registros.
+
+La propiedad de toda la selección se verifica antes de actuar. Se bloquea el borrado mientras hay una publicación activa y se bloquean nuevas generaciones y cargas durante la eliminación. Si se borran algunas imágenes, el ZIP se vuelve a crear con las restantes. Al borrar productos se elimina su historial y tareas, pero no las carpetas locales de origen.
+
+## Comprobaciones
+
+```sh
+npm test
+npm run typecheck
+npm run build
+```
+
+Hay pruebas de planes de 1, 3, 5, 10 y 20 imágenes y de combinación de flujos, validación de entradas y borrado de almacenamiento paginado. `tests/sql/publication_styles.sql` verifica reserva, contexto de un solo uso, coordinación de dos flujos, finalización parcial y callbacks idempotentes dentro de una transacción que se revierte.
+
+La prueba real previa de OP101629 produjo cinco PNG y un ZIP verificado; sus archivos e historial se conservaron durante la migración de estilos. Para este cambio se probaron los flujos con datos simulados y no se generaron imágenes pagas adicionales. El borrado también se verificó con productos descartables, preservando OP101629.
+
+## Despliegue
+
+La función Supabase vive en `supabase/functions/ecommerce-control/`. La fuente SDK de n8n está en `n8n/workflow.ts`. Ambas carpetas se validan aparte del compilador de Next.js. Las migraciones locales ya fueron aplicadas al proyecto remoto; no ejecutarlas nuevamente sobre la misma base.
+
+Para Vercel, usar la carpeta que contiene `package.json` como raíz, framework Next.js, Node 22 y `npm run build`. Cargar las variables públicas de `.env.local` y el dominio final en `APP_URL`, y configurar el dominio en Supabase Auth. El despliegue en Vercel sigue pendiente. El asesor de Supabase informa que la protección contra contraseñas filtradas está desactivada; se administra en la configuración de Auth.
