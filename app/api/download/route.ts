@@ -29,7 +29,9 @@ export async function GET(request: Request) {
       .eq("job_id", jobId)
       .order("name");
     if (imagesError || !images?.length) throw new Error("No images available");
-    const sku = product.sku.replace(/[^a-zA-Z0-9_-]/g, "_");
+    const sku =
+      product.sku.replace(/[^a-zA-Z0-9_-]/g, "_") ||
+      `producto-${job.product_id.slice(0, 8)}`;
     const downloads: Array<{ url: string; name: string }> = [];
     let zip = new JSZip(),
       size = 0,

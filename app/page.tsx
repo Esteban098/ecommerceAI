@@ -23,8 +23,11 @@ import {
 } from "lucide-react";
 import { browserDB, configured } from "@/lib/supabase";
 import { productSchema } from "@/lib/contracts";
+import { processedProductIds, categoryLabel } from "@/lib/catalog";
+import CatalogSettings from "./catalog-settings";
 import type { Session } from "@supabase/supabase-js";
 type Product = {
+  product_images?: Array<{ path: string; kind: string }>;
   id: string;
   sku: string;
   code: string;
@@ -67,7 +70,7 @@ const demoStyles: PublicationStyle[] = [
     name: "Ópticas",
     description: "Publicación de ópticas automotrices con fotos originales.",
     category: "opticas",
-    image_count: 5,
+    image_count: 6,
     workflow_count: 1,
   },
 ];
@@ -78,7 +81,7 @@ const empty = {
   description: "",
   notes: "",
   stock: 0,
-  category: "general",
+  category: "",
 };
 const samples: Product[] = [
   {
@@ -207,6 +210,12 @@ export default function Home() {
     [authReady, setAuthReady] = useState(false),
     [demo, setDemo] = useState(false);
   const [styles, setStyles] = useState<PublicationStyle[]>([]);
+  const [categories, setCategories] = useState<string[]>([
+    "general",
+    "opticas",
+  ]);
+  const [styleNames, setStyleNames] = useState<Record<string, string>>({});
+  const [newCategory, setNewCategory] = useState("");
   const [archiveLinks, setArchiveLinks] = useState<
     Array<{ url: string; name: string }>
   >([]);
@@ -286,7 +295,7 @@ export default function Home() {
     if (!db || !session) return;
     setLoading(true);
     try {
-      const [p, j, catalog] = await Promise.all([
+      const [p, j, catalog, categoryRows, preferences] = await Promise.all([
         db
           .from("products")
           .select("*,product_images(path,kind)")
@@ -302,10 +311,37 @@ export default function Home() {
           .select("id,name,description,category,image_count,workflow_count")
           .eq("active", true)
           .order("name"),
+        db.from("product_categories").select("name").order("name"),
+        db.from("publication_style_preferences").select("style_id,name"),
       ]);
-      if (p.error || j.error || catalog.error)
-        throw p.error || j.error || catalog.error;
+      if (
+        p.error ||
+        j.error ||
+        catalog.error ||
+        categoryRows.error ||
+        preferences.error
+      )
+        throw (
+          p.error ||
+          j.error ||
+          catalog.error ||
+          categoryRows.error ||
+          preferences.error
+        );
       setStyles(catalog.data || []);
+      setCategories(
+        Array.from(
+          new Set([
+            ...(categoryRows.data || []).map((row) => row.name),
+            ...(p.data || []).map((row) => row.category).filter(Boolean),
+          ]),
+        ).sort((a, b) => a.localeCompare(b)),
+      );
+      setStyleNames(
+        Object.fromEntries(
+          (preferences.data || []).map((row) => [row.style_id, row.name]),
+        ),
+      );
       setProducts(p.data || []);
       setCheckedProducts((ids) =>
         ids.filter((id) => p.data?.some((product) => product.id === id)),
@@ -347,6 +383,8 @@ export default function Home() {
       setProducts([]);
       setJobs([]);
       setThumbnails({});
+      setStyleNames({});
+      setCategories([]);
       setSelected(null);
     }
   }, [session, demo]);
@@ -439,6 +477,93 @@ export default function Home() {
     }
     return res;
   }
+  async function addCategory(input: string): Promise<string | null> {
+    const name = input.trim();
+    if (!name || name.length > 80) {
+      setMessage("Indicá una categoría de hasta 80 caracteres.");
+      return null;
+    }
+    const existing = categories.find(
+      (c) => c.toLocaleLowerCase() === name.toLocaleLowerCase(),
+    );
+    if (existing) return existing;
+    setBusy(true);
+    try {
+      if (!demo) {
+        const { error } = await db!.from("product_categories").insert({ name });
+        if (error) throw error;
+      }
+      setCategories((current) =>
+        [...current, name].sort((a, b) => a.localeCompare(b)),
+      );
+      setMessage("Categoría agregada.");
+      return name;
+    } catch {
+      setMessage("No se pudo agregar la categoría. Puede que ya exista.");
+      return null;
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function renameCategory(oldName: string, input: string) {
+    const name = input.trim();
+    if (!name || name.length > 80) {
+      setMessage("Indicá una categoría de hasta 80 caracteres.");
+      return;
+    }
+    setBusy(true);
+    try {
+      if (!demo) {
+        const { error } = await db!.rpc("rename_product_category", {
+          old_name: oldName,
+          new_name: name,
+        });
+        if (error) throw error;
+      }
+      setCategories((current) =>
+        current.map((c) => (c === oldName ? name : c)),
+      );
+      setProducts((current) =>
+        current.map((p) =>
+          p.category === oldName ? { ...p, category: name } : p,
+        ),
+      );
+      setSelected((current) =>
+        current?.category === oldName
+          ? { ...current, category: name }
+          : current,
+      );
+      setMessage("Categoría y productos actualizados.");
+    } catch {
+      setMessage(
+        "No se pudo renombrar la categoría. Verificá que el nombre no esté repetido.",
+      );
+    } finally {
+      setBusy(false);
+    }
+  }
+  async function renameStyle(id: string, input: string) {
+    const name = input.trim();
+    if (!name || name.length > 100) {
+      setMessage("Indicá un nombre de hasta 100 caracteres.");
+      return;
+    }
+    setBusy(true);
+    try {
+      if (!demo) {
+        const { error } = await db!
+          .from("publication_style_preferences")
+          .upsert({ owner_id: session!.user.id, style_id: id, name });
+        if (error) throw error;
+      }
+      setStyleNames((current) => ({ ...current, [id]: name }));
+      setMessage("Nombre del estilo actualizado.");
+    } catch {
+      setMessage("No se pudo cambiar el nombre del estilo.");
+    } finally {
+      setBusy(false);
+    }
+  }
   async function save(e: React.FormEvent) {
     e.preventDefault();
     setBusy(true);
@@ -448,7 +573,9 @@ export default function Home() {
         if (
           products.some(
             (p) =>
-              p.sku === value.sku && p.id !== ("id" in draft ? draft.id : ""),
+              Boolean(value.sku) &&
+              p.sku === value.sku &&
+              p.id !== ("id" in draft ? draft.id : ""),
           )
         )
           throw new Error("Ya existe ese SKU.");
@@ -480,7 +607,7 @@ export default function Home() {
     } catch (error) {
       setMessage(
         error instanceof Error && error.name === "ZodError"
-          ? "Revisá los campos: título de al menos 3 caracteres, SKU y stock entero mayor o igual a cero."
+          ? "Revisá los campos: título de al menos 3 caracteres y stock entero mayor o igual a cero."
           : error instanceof Error
             ? error.message
             : "Revisá los campos.",
@@ -667,17 +794,90 @@ export default function Home() {
         (filter === "low" && p.stock > 0 && p.stock <= 3) ||
         (filter === "empty" && p.stock === 0)),
   );
-  const availableStyles = styles.filter(
-    (style) =>
-      !selected || !style.category || style.category === selected.category,
-  );
+  const processedIds = processedProductIds(products, jobs);
+  const availableStyles = styles.map((style) => ({
+    ...style,
+    name: styleNames[style.id] || style.name,
+  }));
   const selectedStyle = availableStyles.find((style) => style.id === styleId);
   useEffect(() => {
     if (selected && !availableStyles.some((style) => style.id === styleId))
       setStyleId(availableStyles[0]?.id || "");
-  }, [selected?.id, selected?.category, styles, styleId]);
+  }, [selected?.id, styles, styleId]);
   const selectedJobs = jobs.filter((j) => j.product_id === selected?.id);
   const processing = selectedJobs.some((j) => j.status === "processing");
+  function renderProduct(p: Product, i: number) {
+    return (
+      <div
+        className={`product-card-wrap ${processedIds.has(p.id) ? "is-processed" : ""}`}
+        key={p.id}
+      >
+        <label className="product-pick">
+          <input
+            type="checkbox"
+            aria-label={`Seleccionar ${p.sku || p.title}`}
+            checked={checkedProducts.includes(p.id)}
+            disabled={
+              busy ||
+              (!checkedProducts.includes(p.id) && checkedProducts.length >= 100)
+            }
+            onChange={() => toggleChoice(p.id, "products")}
+          />
+        </label>
+        <button
+          className="product-card"
+          key={p.id}
+          onClick={() => setSelected(p)}
+        >
+          <div className="product-image">
+            {demo ? (
+              <Lamp variant={i} />
+            ) : thumbnails[p.id] ? (
+              <img
+                className="product-thumb"
+                src={thumbnails[p.id]}
+                alt={p.title}
+              />
+            ) : (
+              <div className="placeholder">
+                <ImageIcon size={40} />
+                <span>Abrir fotos del producto</span>
+              </div>
+            )}
+            <span className="category-tag">{categoryLabel(p.category)}</span>
+            {demo && <span className="illustration-tag">Ilustración</span>}
+          </div>
+          <div className="product-info">
+            <span className="sku">{p.sku || "Sin SKU"}</span>
+            {processedIds.has(p.id) && (
+              <span className="processed-badge">
+                <Sparkles size={13} /> Procesado con IA
+              </span>
+            )}
+            <h3>{p.title}</h3>
+            <div className="card-meta">
+              <span
+                className={`badge ${p.stock === 0 ? "out" : p.stock <= 3 ? "low" : ""}`}
+              >
+                {p.stock === 0 ? "Sin stock" : `${p.stock} en stock`}
+              </span>
+              <span className="card-open">
+                Ver producto <ChevronRight size={14} />
+              </span>
+            </div>
+          </div>
+        </button>
+        <button
+          className="card-delete icon-button danger-icon"
+          aria-label={`Eliminar producto ${p.sku || p.title}`}
+          disabled={busy}
+          onClick={() => deleteItems("products", [p.id])}
+        >
+          <Trash2 size={16} />
+        </button>
+      </div>
+    );
+  }
   if (!authReady)
     return (
       <main className="auth">
@@ -934,6 +1134,14 @@ export default function Home() {
                   Tus productos y archivos son privados para tu cuenta.
                 </p>
               </section>
+              <CatalogSettings
+                categories={categories}
+                styles={availableStyles}
+                busy={busy}
+                onAddCategory={addCategory}
+                onRenameCategory={renameCategory}
+                onRenameStyle={renameStyle}
+              />
             </>
           ) : (
             <>
@@ -1139,12 +1347,17 @@ export default function Home() {
                       </thead>
                       <tbody>
                         {filtered.map((p) => (
-                          <tr key={p.id}>
+                          <tr
+                            key={p.id}
+                            className={
+                              processedIds.has(p.id) ? "processed-row" : ""
+                            }
+                          >
                             <td>
                               <input
                                 className="selection-checkbox"
                                 type="checkbox"
-                                aria-label={`Seleccionar ${p.sku}`}
+                                aria-label={`Seleccionar ${p.sku || p.title}`}
                                 checked={checkedProducts.includes(p.id)}
                                 disabled={
                                   busy ||
@@ -1156,8 +1369,13 @@ export default function Home() {
                             </td>
                             <td>
                               <strong>{p.title}</strong>
+                              {processedIds.has(p.id) && (
+                                <span className="processed-badge">
+                                  Procesado con IA
+                                </span>
+                              )}
                             </td>
-                            <td>{p.sku}</td>
+                            <td>{p.sku || "Sin SKU"}</td>
                             <td>{p.stock} unidades</td>
                             <td>
                               <span
@@ -1184,7 +1402,7 @@ export default function Home() {
                               <button
                                 className="icon-button danger-icon"
                                 disabled={busy}
-                                aria-label={`Eliminar producto ${p.sku}`}
+                                aria-label={`Eliminar producto ${p.sku || p.title}`}
                                 onClick={() => deleteItems("products", [p.id])}
                               >
                                 <Trash2 size={17} />
@@ -1196,82 +1414,44 @@ export default function Home() {
                     </table>
                   </div>
                 ) : (
-                  <div className="product-grid">
-                    {filtered.map((p, i) => (
-                      <div className="product-card-wrap" key={p.id}>
-                        <label className="product-pick">
-                          <input
-                            type="checkbox"
-                            aria-label={`Seleccionar ${p.sku}`}
-                            checked={checkedProducts.includes(p.id)}
-                            disabled={
-                              busy ||
-                              (!checkedProducts.includes(p.id) &&
-                                checkedProducts.length >= 100)
-                            }
-                            onChange={() => toggleChoice(p.id, "products")}
-                          />
-                        </label>
-                        <button
-                          className="product-card"
-                          key={p.id}
-                          onClick={() => setSelected(p)}
+                  <div className="catalog-groups">
+                    {[
+                      {
+                        title: "Productos pendientes de procesar",
+                        processed: false,
+                      },
+                      {
+                        title: "Productos ya procesados con imágenes",
+                        processed: true,
+                      },
+                    ].map((group) => {
+                      const items = filtered.filter(
+                        (p) => processedIds.has(p.id) === group.processed,
+                      );
+                      return (
+                        <section
+                          className="catalog-group"
+                          key={group.title}
+                          aria-label={group.title}
                         >
-                          <div className="product-image">
-                            {demo ? (
-                              <Lamp variant={i} />
-                            ) : thumbnails[p.id] ? (
-                              <img
-                                className="product-thumb"
-                                src={thumbnails[p.id]}
-                                alt={p.title}
-                              />
-                            ) : (
-                              <div className="placeholder">
-                                <ImageIcon size={40} />
-                                <span>Abrir fotos del producto</span>
-                              </div>
-                            )}
-                            <span className="category-tag">
-                              {p.category === "opticas"
-                                ? "Ópticas"
-                                : p.category === "general"
-                                  ? "General"
-                                  : p.category}
-                            </span>
-                            {demo && (
-                              <span className="illustration-tag">
-                                Ilustración
-                              </span>
-                            )}
-                          </div>
-                          <div className="product-info">
-                            <span className="sku">{p.sku}</span>
-                            <h3>{p.title}</h3>
-                            <div className="card-meta">
-                              <span
-                                className={`badge ${p.stock === 0 ? "out" : p.stock <= 3 ? "low" : ""}`}
-                              >
-                                {p.stock === 0
-                                  ? "Sin stock"
-                                  : `${p.stock} en stock`}
-                              </span>
-                              <span className="card-open">
-                                Ver producto <ChevronRight size={14} />
-                              </span>
+                          <header className="group-heading">
+                            <h2>{group.title}</h2>
+                            <span>{items.length}</span>
+                          </header>
+                          {items.length ? (
+                            <div className="product-grid">
+                              {items.map(renderProduct)}
                             </div>
-                          </div>
-                        </button>
-                        <button
-                          className="card-delete icon-button danger-icon"
-                          aria-label={`Eliminar producto ${p.sku}`}
-                          disabled={busy}
-                          onClick={() => deleteItems("products", [p.id])}
-                        >
-                          <Trash2 size={16} />
-                        </button>
-                      </div>
-                    ))}
+                          ) : (
+                            <p className="group-empty">
+                              {group.processed
+                                ? "Los productos aparecerán aquí cuando tengan imágenes generadas."
+                                : "No hay productos pendientes en esta selección."}
+                            </p>
+                          )}
+                        </section>
+                      );
+                    })}
                   </div>
                 )}
                 <footer className="catalog-footer">
@@ -1313,7 +1493,8 @@ export default function Home() {
               </div>
             )}
             <span className="sku">
-              {selected.sku} · {selected.code || "Sin código adicional"}
+              {selected.sku || "Sin SKU"} ·{" "}
+              {selected.code || "Sin código adicional"}
             </span>
             <h2>{selected.title}</h2>
             <div className="detail-meta">
@@ -1413,9 +1594,7 @@ export default function Home() {
                   onChange={(e) => setStyleId(e.target.value)}
                 >
                   {!availableStyles.length && (
-                    <option value="">
-                      Sin estilos disponibles para esta categoría
-                    </option>
+                    <option value="">Sin estilos disponibles</option>
                   )}
                   {availableStyles.map((style) => (
                     <option key={style.id} value={style.id}>
@@ -1658,9 +1837,8 @@ export default function Home() {
               </label>
               <div className="form-row">
                 <label>
-                  SKU
+                  SKU (opcional)
                   <input
-                    required
                     maxLength={80}
                     value={draft.sku}
                     onChange={(e) =>
@@ -1697,34 +1875,51 @@ export default function Home() {
                   />
                 </label>
                 <label>
-                  Tipo de producto
+                  Categoría (opcional)
                   <select
                     value={draft.category}
                     onChange={(e) =>
                       setDraft({ ...draft, category: e.target.value })
                     }
                   >
-                    <option value="general">General</option>
-                    <option value="opticas">Ópticas de vehículos</option>
+                    <option value="">Sin categoría</option>
                     {Array.from(
-                      new Set(
-                        styles
-                          .map((style) => style.category)
-                          .filter(
-                            (category): category is string =>
-                              Boolean(category) &&
-                              category !== "opticas" &&
-                              category !== "general",
-                          ),
-                      ),
-                    ).map((category) => (
-                      <option key={category} value={category}>
-                        {category}
+                      new Set([...categories, draft.category].filter(Boolean)),
+                    ).map((name) => (
+                      <option key={name} value={name}>
+                        {categoryLabel(name)}
                       </option>
                     ))}
                   </select>
                 </label>
               </div>
+              <div className="inline-category">
+                <input
+                  aria-label="Nombre de nueva categoría"
+                  maxLength={80}
+                  placeholder="Nueva categoría"
+                  value={newCategory}
+                  onChange={(e) => setNewCategory(e.target.value)}
+                />
+                <button
+                  type="button"
+                  className="secondary"
+                  disabled={busy || !newCategory.trim()}
+                  onClick={async () => {
+                    const name = await addCategory(newCategory);
+                    if (name) {
+                      setDraft((current) => ({ ...current, category: name }));
+                      setNewCategory("");
+                    }
+                  }}
+                >
+                  Agregar categoría
+                </button>
+              </div>
+              <small className="field-help">
+                La categoría organiza tu catálogo. Todos los estilos están
+                disponibles con cualquier categoría.
+              </small>
               <label>
                 Descripción
                 <textarea

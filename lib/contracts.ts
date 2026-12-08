@@ -1,12 +1,12 @@
 import { z } from "zod";
 export const productSchema = z.object({
   title: z.string().trim().min(3).max(180),
-  sku: z.string().trim().min(1).max(80),
+  sku: z.string().trim().max(80).default(""),
   code: z.string().trim().max(80),
   description: z.string().trim().max(5000),
   notes: z.string().trim().max(3000),
   stock: z.number().int().min(0).max(1000000),
-  category: z.string().regex(/^[a-z0-9][a-z0-9_-]{0,79}$/),
+  category: z.string().trim().max(80).default(""),
 });
 export const generationSchema = z.object({
   productId: z.uuid(),

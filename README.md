@@ -35,9 +35,9 @@ El catálogo está en `publication_styles`. Cada estilo tiene nombre, descripci�
 
 `image_count` y `workflow_count` se calculan automáticamente desde esa configuración. La cantidad puede variar por estilo: 1, 3, 5, 10, 20 u otra dentro del límite operativo de 100 imágenes y 10 flujos por publicación. No se cambia la lógica de la plataforma para cambiar el número de imágenes.
 
-Actualmente solo está habilitado **Ópticas**, con seis archivos y el [workflow conectado](https://linux.rapitools.com.ar/workflow/lX2QyjUQeZ45taHt). La antigua etiqueta «Mercado Libre» se reemplazó por «Ópticas»: un canal de venta no es lo mismo que un estilo de generación. Para añadir estilos o conectar más flujos, un administrador configura esta tabla; aún no hay editor de estilos en la interfaz.
+Actualmente solo está habilitado **Ópticas**, con seis archivos y el [workflow conectado](https://linux.rapitools.com.ar/workflow/lX2QyjUQeZ45taHt). La antigua etiqueta «Mercado Libre» se reemplazó por «Ópticas»: un canal de venta no es lo mismo que un estilo de generación. Para añadir estilos o conectar más flujos, un administrador configura esta tabla; los nombres visibles se pueden personalizar desde Perfil.
 
-Los usuarios autenticados solo pueden leer los metadatos del estilo. Los destinos de n8n y los planes se administran desde el backend; no se aceptan URLs de flujos arbitrarias enviadas por el navegador. Una categoría nula permite usar el estilo con cualquier categoría de producto. El inventario admite productos generales aunque aún no exista un estilo compatible.
+Los usuarios autenticados solo pueden leer los metadatos del estilo. Los destinos de n8n y los planes se administran desde el backend; no se aceptan URLs de flujos arbitrarias enviadas por el navegador. Todos los estilos activos están disponibles para cualquier categoría o sin categoría. La categoría solo organiza el inventario; la generación sigue los requisitos de referencias y contenido del flujo elegido.
 
 ## Ejecución
 
@@ -83,3 +83,11 @@ La prueba real previa de OP101629 produjo cinco PNG y un ZIP verificado; sus arc
 La función Supabase vive en `supabase/functions/ecommerce-control/`. La exportación vigente de n8n está en `n8n/workflow.json`; `n8n/workflow-legacy.ts` conserva la fuente anterior. El workflow remoto está publicado. El diseño anterior completó la prueba de seis archivos, callback y ZIP; la revisión actual pasó la prueba de composición 1126884 sin consumo adicional. Su prueba completa con IA queda pendiente de cargar un producto. Ambas carpetas se validan aparte del compilador de Next.js. Las migraciones locales ya fueron aplicadas al proyecto remoto; no ejecutarlas nuevamente sobre la misma base.
 
 Para Vercel, usar la carpeta que contiene `package.json` como raíz, framework Next.js, Node 22 y `npm run build`. Cargar las variables públicas de `.env.local` y el dominio final en `APP_URL`, y configurar el dominio en Supabase Auth. La web está desplegada en https://studioecommerceai.vercel.app con las variables públicas configuradas en producción. El asesor de Supabase informa que la protección contra contraseñas filtradas está desactivada; se administra en la configuración de Auth.
+
+## Catálogo flexible
+
+SKU y categoría son opcionales. Un SKU informado sigue siendo único por cuenta; varios productos pueden quedar sin SKU. Desde Perfil se pueden agregar y renombrar categorías; el cambio de nombre actualiza sus productos en una transacción. Los nombres visibles de los estilos se guardan por cuenta, conservan sus IDs y conexiones, y se copian en las nuevas publicaciones para preservar el historial.
+
+El catálogo separa los productos pendientes de los que ya generaron imágenes, con borde y distintivo violeta. Se considera procesado si conserva imágenes generadas (incluidos resultados parciales) o tiene una publicación completada; un intento fallido sin imágenes no lo marca.
+
+Migración: `010_flexible_catalog.sql`. Verificación: 10 pruebas Node, TypeScript, compilación y `tests/sql/flexible_catalog.sql` con rollback. El workflow pasó las pruebas 1136380 y 1136386 con categoría vacía/libre y SKU vacío, sin llamadas pagas.

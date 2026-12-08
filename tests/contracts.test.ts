@@ -14,12 +14,24 @@ const product = {
   stock: 5,
   category: "opticas",
 };
-test("stock must be a nonnegative integer and SKU is required", () => {
+test("stock must be a nonnegative integer; SKU and category are optional", () => {
   assert.ok(productSchema.safeParse(product).success);
   for (const stock of [-1, 1.5, 1000001])
     assert.equal(productSchema.safeParse({ ...product, stock }).success, false);
+  assert.equal(productSchema.safeParse({ ...product, sku: " " }).success, true);
   assert.equal(
-    productSchema.safeParse({ ...product, sku: " " }).success,
+    productSchema.parse({ ...product, sku: undefined, category: undefined })
+      .sku,
+    "",
+  );
+  assert.equal(
+    productSchema.parse({ ...product, category: "  Accesorios y Ópticas  " })
+      .category,
+    "Accesorios y Ópticas",
+  );
+  assert.equal(productSchema.parse({ ...product, category: "" }).category, "");
+  assert.equal(
+    productSchema.safeParse({ ...product, sku: "x".repeat(81) }).success,
     false,
   );
 });
