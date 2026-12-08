@@ -27,3 +27,7 @@ workflow.json es la exportación vigente; workflow-legacy.ts conserva la fuente 
 ## Guía de compra LARCHER
 
 La quinta imagen adapta la referencia del usuario con logo original y blanco, negro y amarillo. Incluye tres pasos de revisión, diagrama desde arriba y variante según el lado del producto. No agrega llamadas IA. Assets en `n8n/assets/`; regeneración con `node n8n/build-side-guide.mjs` (usa sharp, dependencia transitiva de Next). Pruebas de composición 1127075 y 1127085 correctas.
+
+## Borrador local: compatibilidad bilateral
+
+El criterio de lado está en `product-side.mjs`; se incrusta en análisis, planificación y selección de guía mediante `node n8n/sync-product-side.mjs`. Acepta frases como «sirve para los dos lados» sin exigir que figuren las palabras derecha e izquierda. Usa la guía Ambos y añade esa compatibilidad a la guía generada, manteniendo una sola pieza real. No se publicó este cambio en el workflow remoto. Prueba local sin API paga: `tests/product-side.test.ts`.

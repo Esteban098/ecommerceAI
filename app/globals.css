@@ -1806,3 +1806,70 @@ td .danger-icon {
     flex-wrap: wrap;
   }
 }
+
+.original-name {
+  display: block;
+  font-size: 11px;
+  color: var(--muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  padding: 6px 2px;
+}
+.original-editor .image-delete {
+  bottom: 32px;
+}
+.original-editor .field-help svg {
+  display: inline;
+  vertical-align: middle;
+}
+.publication-picker {
+  margin-bottom: 24px;
+  overflow: hidden;
+}
+.publication-picker > .field-help {
+  padding: 0 22px;
+}
+.publication-row {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 14px;
+  padding: 16px 22px;
+  margin: 0;
+  border-top: 1px solid var(--line);
+  cursor: pointer;
+}
+.publication-row > input {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  accent-color: var(--teal);
+}
+.publication-row > span:first-of-type {
+  flex: 1;
+  min-width: 0;
+}
+.publication-row strong {
+  display: block;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.publication-row small {
+  display: block;
+  color: var(--muted);
+  line-height: 1.6;
+  margin-top: 5px;
+  font-size: 12px;
+}
+.publication-row > span:last-child {
+  font-size: 12px;
+  color: var(--muted);
+  white-space: nowrap;
+}
+@media (max-width: 760px) {
+  .publication-row {
+    padding: 14px 12px;
+    gap: 10px;
+  }
+}

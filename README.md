@@ -91,3 +91,19 @@ SKU y categoría son opcionales. Un SKU informado sigue siendo único por cuenta
 El catálogo separa los productos pendientes de los que ya generaron imágenes, con borde y distintivo violeta. Se considera procesado si conserva imágenes generadas (incluidos resultados parciales) o tiene una publicación completada; un intento fallido sin imágenes no lo marca.
 
 Migración: `010_flexible_catalog.sql`. Verificación: 10 pruebas Node, TypeScript, compilación y `tests/sql/flexible_catalog.sql` con rollback. El workflow pasó las pruebas 1136380 y 1136386 con categoría vacía/libre y SKU vacío, sin llamadas pagas.
+
+## Cambios locales: fotos, descarga masiva y ambos lados
+
+Estos cambios aún no están publicados. No se aplicó la migración 011 ni se actualizó el workflow remoto.
+
+- Al editar un producto se pueden agregar fotos o eliminar originales, también desde Stock. Las operaciones de fotos son inmediatas y llevan confirmación al borrar. La base impide borrar referencias durante una generación.
+- En Publicaciones AI se pueden seleccionar hasta 100 publicaciones con imágenes, incluidos resultados parciales de trabajos finalizados. La descarga usa carpetas por título del producto y una subcarpeta por publicación. Los nombres repetidos se desambiguan; los lotes grandes se dividen en ZIP de aproximadamente 32 MB, preparados en el navegador. Se incluyen solo imágenes generadas autorizadas para la cuenta.
+- El workflow local reconoce «sirve para los dos lados», «ambos lados», «derecho e izquierdo» y variantes. La compatibilidad explícita bilateral prevalece sobre un lado del título. Se conserva una sola pieza real y se usa la guía Ambos. `n8n/product-side.mjs` contiene el criterio común; `node n8n/sync-product-side.mjs` sincroniza los tres nodos de la exportación local sin conectarse a n8n.
+
+### Prueba sin servicios remotos
+
+`npm run dev:demo` abre http://localhost:3000 con URL y clave de Supabase vacías, aunque exista `.env.local`. Entrar en «Explorar demostración», abrir un producto y editarlo para agregar o borrar fotos locales. Los datos de demostración se pierden al recargar. Esta demostración no genera IA ni tiene publicaciones reales para descargar.
+
+`npm test`, `npm run typecheck` y `npm run build` verifican el código. `npm run test:sql` usa PGlite (PostgreSQL en memoria, solo como dependencia de desarrollo) para probar la migración de borrado con datos descartables: originales, generadas, pertenencia, permisos y bloqueo durante generación. No sustituye una instancia completa de Supabase para pruebas integrales de Auth, Storage y Edge Functions.
+
+Para probar fotos y descargas con datos reales hace falta conectar un entorno Supabase de pruebas aislado y aplicar allí `011_delete_original_images.sql`. Antes de importar el workflow en un n8n de pruebas, configurar sus endpoints de Supabase y un webhook independiente del de producción. No usar el proyecto de producción para estas pruebas.

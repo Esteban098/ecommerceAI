@@ -28,3 +28,11 @@ export const deletionSchema = z.object({
     .max(100)
     .transform((ids) => [...new Set(ids)]),
 });
+
+export const bulkDownloadSchema = z.object({
+  jobIds: z
+    .array(z.uuid())
+    .min(1)
+    .max(100)
+    .transform((ids) => [...new Set(ids)]),
+});

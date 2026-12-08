@@ -25,9 +25,15 @@ import { browserDB, configured } from "@/lib/supabase";
 import { productSchema } from "@/lib/contracts";
 import { processedProductIds, categoryLabel } from "@/lib/catalog";
 import CatalogSettings from "./catalog-settings";
+import OriginalPhotos from "./original-photos";
+import { createArchiveParts, type ArchiveEntry } from "@/lib/archives";
 import type { Session } from "@supabase/supabase-js";
 type Product = {
-  product_images?: Array<{ path: string; kind: string }>;
+  product_images?: Array<{
+    path: string;
+    kind: string;
+    job_id?: string | null;
+  }>;
   id: string;
   sku: string;
   code: string;
@@ -225,6 +231,37 @@ export default function Home() {
     [photos, setPhotos] = useState<Photo[]>([]);
   const [checkedProducts, setCheckedProducts] = useState<string[]>([]);
   const [checkedPhotos, setCheckedPhotos] = useState<string[]>([]);
+  const [checkedJobs, setCheckedJobs] = useState<string[]>([]);
+  const [bulkLinks, setBulkLinks] = useState<
+    Array<{ url: string; name: string }>
+  >([]);
+  const [downloadProgress, setDownloadProgress] = useState("");
+  const bulkURLs = useRef<string[]>([]);
+  const bulkController = useRef<AbortController | null>(null);
+  const photoLoadSequence = useRef(0);
+  const photoLoadProduct = useRef<string | null>(null);
+  const demoPhotoStore = useRef<Record<string, Photo[]>>({});
+  const demoURLs = useRef<string[]>([]);
+  useEffect(
+    () => () => {
+      bulkController.current?.abort();
+      [...bulkURLs.current, ...demoURLs.current].forEach((url) =>
+        URL.revokeObjectURL(url),
+      );
+    },
+    [],
+  );
+  useEffect(() => {
+    bulkController.current?.abort();
+    bulkURLs.current.forEach((url) => URL.revokeObjectURL(url));
+    bulkURLs.current = [];
+    demoURLs.current.forEach((url) => URL.revokeObjectURL(url));
+    demoURLs.current = [];
+    demoPhotoStore.current = {};
+    setBulkLinks([]);
+    setCheckedJobs([]);
+    setDownloadProgress("");
+  }, [session?.user.id, demo]);
   const [thumbnails, setThumbnails] = useState<Record<string, string>>({});
   const [selected, setSelected] = useState<Product | null>(null),
     [editing, setEditing] = useState(false),
@@ -298,7 +335,7 @@ export default function Home() {
       const [p, j, catalog, categoryRows, preferences] = await Promise.all([
         db
           .from("products")
-          .select("*,product_images(path,kind)")
+          .select("*,product_images(path,kind,job_id)")
           .order("created_at", { ascending: false }),
         db
           .from("generation_jobs")
@@ -347,6 +384,20 @@ export default function Home() {
         ids.filter((id) => p.data?.some((product) => product.id === id)),
       );
       setJobs(j.data || []);
+      setCheckedJobs((ids) =>
+        ids.filter(
+          (id) =>
+            j.data?.some(
+              (job) => job.id === id && job.status !== "processing",
+            ) &&
+            p.data?.some((product) =>
+              product.product_images?.some(
+                (photo: { kind: string; job_id: string | null }) =>
+                  photo.kind === "generated" && photo.job_id === id,
+              ),
+            ),
+        ),
+      );
       const originals = (p.data || [])
         .map((product) => ({
           id: product.id,
@@ -389,7 +440,16 @@ export default function Home() {
     }
   }, [session, demo]);
   async function loadPhotos(productId: string) {
-    if (!db || demo) {
+    const sequence = ++photoLoadSequence.current;
+    if (photoLoadProduct.current !== productId) {
+      setPhotos([]);
+      photoLoadProduct.current = productId;
+    }
+    if (demo) {
+      setPhotos([...(demoPhotoStore.current[productId] || [])]);
+      return;
+    }
+    if (!db) {
       setPhotos([]);
       return;
     }
@@ -398,6 +458,7 @@ export default function Home() {
       .select("*")
       .eq("product_id", productId)
       .order("created_at");
+    if (sequence !== photoLoadSequence.current) return;
     if (error) {
       setMessage("No pudimos cargar las imágenes.");
       return;
@@ -410,6 +471,7 @@ export default function Home() {
         return { ...p, url: data?.signedUrl };
       }),
     );
+    if (sequence !== photoLoadSequence.current) return;
     setPhotos(items);
     setCheckedPhotos((ids) =>
       ids.filter((id) =>
@@ -417,6 +479,10 @@ export default function Home() {
       ),
     );
   }
+  const editingProductId = editing && "id" in draft ? draft.id : null;
+  useEffect(() => {
+    if (editingProductId) void loadPhotos(editingProductId);
+  }, [editingProductId]);
   useEffect(() => {
     setCheckedPhotos([]);
     setArchiveLinks([]);
@@ -616,12 +682,8 @@ export default function Home() {
       setBusy(false);
     }
   }
-  async function upload(files: FileList | null) {
-    if (!files || !selected) return;
-    if (demo) {
-      setMessage("Conectá Supabase para guardar imágenes de forma privada.");
-      return;
-    }
+  async function upload(files: FileList | null, productId = selected?.id) {
+    if (!files?.length || !productId) return;
     const list = Array.from(files);
     if (
       list.length > 20 ||
@@ -638,6 +700,29 @@ export default function Home() {
     }
     setBusy(true);
     try {
+      if (demo) {
+        const originals = list.map((file) => {
+          const url = URL.createObjectURL(file);
+          demoURLs.current.push(url);
+          return {
+            id: crypto.randomUUID(),
+            path: "demo",
+            name: file.name,
+            kind: "original",
+            job_id: null,
+            url,
+          };
+        });
+        demoPhotoStore.current[productId] = [
+          ...(demoPhotoStore.current[productId] || []),
+          ...originals,
+        ];
+        await loadPhotos(productId);
+        setMessage(
+          "Fotos agregadas a la demostración local. No se enviaron a Supabase.",
+        );
+        return;
+      }
       for (const file of list) {
         const ext =
           file.type === "image/jpeg"
@@ -645,13 +730,13 @@ export default function Home() {
             : file.type === "image/png"
               ? "png"
               : "webp";
-        const path = `${session!.user.id}/${selected.id}/original/${crypto.randomUUID()}.${ext}`;
+        const path = `${session!.user.id}/${productId}/original/${crypto.randomUUID()}.${ext}`;
         const { error } = await db!.storage
           .from("product-images")
           .upload(path, file, { contentType: file.type });
         if (error) throw error;
         const { error: recordError } = await db!.from("product_images").insert({
-          product_id: selected.id,
+          product_id: productId,
           path,
           name: file.name,
           kind: "original",
@@ -661,14 +746,14 @@ export default function Home() {
           throw recordError;
         }
       }
-      await loadPhotos(selected.id);
+      await loadPhotos(productId);
       await load();
       setMessage("Fotos originales guardadas.");
     } catch {
       setMessage(
         "No se completó la carga. Las fotos cargadas correctamente permanecen guardadas.",
       );
-      await loadPhotos(selected.id);
+      await loadPhotos(productId);
     } finally {
       setBusy(false);
     }
@@ -717,13 +802,95 @@ export default function Home() {
       const url = links[0].url;
       const a = document.createElement("a");
       a.href = url;
-      a.download = `${selected?.sku || "producto"}-AI.zip`;
+      a.download = links[0].name;
       a.click();
     } catch (e) {
       setMessage((e as Error).message);
     } finally {
       setBusy(false);
     }
+  }
+  async function downloadMany(ids = checkedJobs) {
+    if (!ids.length || busy) return;
+    if (demo) {
+      setMessage(
+        "La descarga real requiere publicaciones guardadas. La demostración no usa Supabase.",
+      );
+      return;
+    }
+    const controller = new AbortController();
+    bulkController.current = controller;
+    setBusy(true);
+    setDownloadProgress("Preparando descarga...");
+    bulkURLs.current.forEach((url) => URL.revokeObjectURL(url));
+    bulkURLs.current = [];
+    setBulkLinks([]);
+    const links: Array<{ url: string; name: string }> = [];
+    try {
+      const response = await api("/api/download", {
+        method: "POST",
+        signal: controller.signal,
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ jobIds: ids }),
+      });
+      const { files } = (await response.json()) as { files: ArchiveEntry[] };
+      await createArchiveParts(
+        files,
+        async (entry) => {
+          const result = await fetch(entry.url, { signal: controller.signal });
+          if (!result.ok)
+            throw new Error(
+              "No se pudo descargar una imagen. Volvé a intentar para renovar los enlaces.",
+            );
+          const blob = await result.blob();
+          if (blob.size > 8 * 1024 * 1024)
+            throw new Error("Una imagen supera los 8 MB.");
+          return new Uint8Array(await blob.arrayBuffer());
+        },
+        (part) => {
+          if (controller.signal.aborted) throw new Error("Descarga cancelada");
+          const bytes = new Uint8Array(part.bytes);
+          const url = URL.createObjectURL(
+            new Blob([bytes], { type: "application/zip" }),
+          );
+          bulkURLs.current.push(url);
+          links.push({ url, name: part.name });
+          setBulkLinks([...links]);
+        },
+        (done, total) =>
+          setDownloadProgress(`Preparando imágenes: ${done} de ${total}`),
+      );
+      if (links.length === 1) {
+        const a = document.createElement("a");
+        a.href = links[0].url;
+        a.download = links[0].name;
+        a.click();
+      }
+      setMessage(
+        links.length === 1
+          ? "Descarga lista: imágenes organizadas por producto y publicación."
+          : "Descarga lista en varias partes. Descargá todos los ZIP desde los enlaces.",
+      );
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      setMessage(
+        (error as Error).message +
+          (links.length ? " Las partes ya preparadas siguen disponibles." : ""),
+      );
+    } finally {
+      if (bulkController.current === controller) bulkController.current = null;
+      setBusy(false);
+      setDownloadProgress("");
+    }
+  }
+  function toggleJob(id: string) {
+    setCheckedJobs((current) =>
+      current.includes(id)
+        ? current.filter((item) => item !== id)
+        : current.length < 100
+          ? [...current, id]
+          : current,
+    );
   }
   function toggleChoice(id: string, kind: "products" | "images") {
     const setter = kind === "products" ? setCheckedProducts : setCheckedPhotos;
@@ -735,13 +902,17 @@ export default function Home() {
           : ids,
     );
   }
-  async function deleteItems(kind: "products" | "images", ids: string[]) {
+  async function deleteItems(
+    kind: "products" | "images",
+    ids: string[],
+    photoProductId = selected?.id,
+  ) {
     if (!ids.length || busy) return;
     const count = new Set(ids).size;
     const detail =
       kind === "products"
         ? `Se eliminarán ${count} producto(s), sus fotos originales, imágenes generadas e historial.`
-        : `Se eliminarán ${count} imagen(es) generada(s) y los ZIP asociados se volverán a crear con las imágenes restantes.`;
+        : `Se eliminarán ${count} imagen(es) seleccionada(s). Las publicaciones descargables usarán las imágenes restantes.`;
     if (
       !window.confirm(
         detail + "\nEsta acción no se puede deshacer. ¿Querés continuar?",
@@ -754,8 +925,15 @@ export default function Home() {
         if (kind === "products") {
           setProducts((current) => current.filter((p) => !ids.includes(p.id)));
           if (selected && ids.includes(selected.id)) setSelected(null);
-        } else
-          setPhotos((current) => current.filter((p) => !ids.includes(p.id)));
+        } else {
+          if (photoProductId)
+            demoPhotoStore.current[photoProductId] = (
+              demoPhotoStore.current[photoProductId] || []
+            ).filter((photo) => !ids.includes(photo.id));
+          setPhotos((current) =>
+            current.filter((photo) => !ids.includes(photo.id)),
+          );
+        }
       } else {
         await api("/api/delete", {
           method: "POST",
@@ -766,7 +944,7 @@ export default function Home() {
         if (kind === "products" && selected && ids.includes(selected.id)) {
           setSelected(null);
           setPhotos([]);
-        } else if (selected) await loadPhotos(selected.id);
+        } else if (photoProductId) await loadPhotos(photoProductId);
       }
       setArchiveLinks([]);
       if (kind === "products") setCheckedProducts([]);
@@ -804,6 +982,29 @@ export default function Home() {
     if (selected && !availableStyles.some((style) => style.id === styleId))
       setStyleId(availableStyles[0]?.id || "");
   }, [selected?.id, styles, styleId]);
+  const publicationCounts = new Map<string, number>();
+  products.forEach((product) =>
+    product.product_images?.forEach((photo) => {
+      if (photo.kind === "generated" && photo.job_id)
+        publicationCounts.set(
+          photo.job_id,
+          (publicationCounts.get(photo.job_id) || 0) + 1,
+        );
+    }),
+  );
+  const downloadableJobs = jobs.filter(
+    (job) =>
+      job.status !== "processing" && (publicationCounts.get(job.id) || 0) > 0,
+  );
+  const visiblePublications = downloadableJobs.filter((job) => {
+    const product = products.find((p) => p.id === job.product_id);
+    return (
+      product &&
+      `${product.title} ${product.sku}`
+        .toLowerCase()
+        .includes(search.toLowerCase())
+    );
+  });
   const selectedJobs = jobs.filter((j) => j.product_id === selected?.id);
   const processing = selectedJobs.some((j) => j.status === "processing");
   function renderProduct(p: Product, i: number) {
@@ -1076,6 +1277,23 @@ export default function Home() {
               </button>
             </div>
           )}
+          {(downloadProgress || bulkLinks.length > 0) && (
+            <section className="archive-parts" aria-label="Descarga masiva">
+              <h3>Fotos IA por producto</h3>
+              {downloadProgress && <p role="status">{downloadProgress}</p>}
+              {bulkLinks.map((link) => (
+                <a
+                  className="secondary"
+                  key={link.url}
+                  href={link.url}
+                  download={link.name}
+                >
+                  <Download size={16} />
+                  {link.name}
+                </a>
+              ))}
+            </section>
+          )}
           {view === "Perfil" ? (
             <>
               <div className="heading">
@@ -1225,6 +1443,95 @@ export default function Home() {
                     Empezá desde un producto <ChevronRight size={16} />
                   </span>
                   <div className="banner-decoration">✳</div>
+                </section>
+              )}
+              {view === "Publicaciones AI" && (
+                <section className="publication-picker panel">
+                  <header className="group-heading">
+                    <h2>Publicaciones para descargar</h2>
+                    <span>{visiblePublications.length}</span>
+                  </header>
+                  <p className="field-help">
+                    Seleccioná hasta 100 publicaciones. El ZIP agrupa las fotos
+                    en carpetas con el nombre de cada producto.
+                  </p>
+                  <div className="bulk-toolbar">
+                    <label className="selection-label">
+                      <input
+                        type="checkbox"
+                        disabled={busy || !visiblePublications.length}
+                        checked={
+                          visiblePublications.length > 0 &&
+                          visiblePublications
+                            .slice(0, 100)
+                            .every((job) => checkedJobs.includes(job.id))
+                        }
+                        onChange={(e) =>
+                          setCheckedJobs(
+                            e.target.checked
+                              ? visiblePublications
+                                  .slice(0, 100)
+                                  .map((job) => job.id)
+                              : [],
+                          )
+                        }
+                      />
+                      Seleccionar publicaciones visibles
+                    </label>
+                    <span>{checkedJobs.length} seleccionadas</span>
+                    <button
+                      className="secondary"
+                      disabled={busy || !checkedJobs.length}
+                      onClick={() => void downloadMany()}
+                    >
+                      <Download size={16} />
+                      Descargar seleccionadas
+                    </button>
+                  </div>
+                  <div className="publication-rows">
+                    {visiblePublications.map((job) => {
+                      const product = products.find(
+                        (p) => p.id === job.product_id,
+                      )!;
+                      return (
+                        <label className="publication-row" key={job.id}>
+                          <input
+                            type="checkbox"
+                            checked={checkedJobs.includes(job.id)}
+                            disabled={
+                              busy ||
+                              (!checkedJobs.includes(job.id) &&
+                                checkedJobs.length >= 100)
+                            }
+                            onChange={() => toggleJob(job.id)}
+                          />
+                          <span>
+                            <strong>{product.title}</strong>
+                            <small>
+                              {job.style_name ||
+                                styleNames[job.style_id || ""] ||
+                                styles.find(
+                                  (style) => style.id === job.style_id,
+                                )?.name ||
+                                "Publicación"}{" "}
+                              ·{" "}
+                              {new Date(job.created_at).toLocaleString("es-AR")}
+                              {job.status === "failed"
+                                ? " · Resultado parcial"
+                                : ""}
+                            </small>
+                          </span>
+                          <span>{publicationCounts.get(job.id)} fotos</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                  {!visiblePublications.length && (
+                    <p className="group-empty">
+                      Todavía no hay publicaciones con imágenes disponibles en
+                      esta selección.
+                    </p>
+                  )}
                 </section>
               )}
               <section className="catalog">
@@ -1527,57 +1834,12 @@ export default function Home() {
                 <p>{selected.notes}</p>
               </div>
             )}
-            <div className="section-title">
-              <h3>Fotos originales</h3>
-              <span>
-                {photos.filter((p) => p.kind === "original").length} fotos
-              </span>
-            </div>
-            <div className="photo-grid">
-              {photos
-                .filter((p) => p.kind === "original")
-                .map((p) => (
-                  <a key={p.id} href={p.url} target="_blank" rel="noreferrer">
-                    <img src={p.url} alt={p.name} />
-                  </a>
-                ))}
-            </div>
-            <div className="upload-box">
-              <Upload size={25} />
-              <strong>Cargá las fotos de tu producto</strong>
-              <p>JPG, PNG o WebP · Hasta 10 MB por imagen</p>
-              <div className="upload-buttons">
-                <label className="secondary">
-                  Elegir imágenes
-                  <input
-                    type="file"
-                    multiple
-                    accept="image/jpeg,image/png,image/webp"
-                    disabled={busy}
-                    onChange={(e) => {
-                      void upload(e.target.files);
-                      e.target.value = "";
-                    }}
-                  />
-                </label>
-                <label className="text-button">
-                  Cargar carpeta
-                  <input
-                    type="file"
-                    multiple
-                    {...({
-                      webkitdirectory: "",
-                      directory: "",
-                    } as React.InputHTMLAttributes<HTMLInputElement>)}
-                    disabled={busy}
-                    onChange={(e) => {
-                      void upload(e.target.files);
-                      e.target.value = "";
-                    }}
-                  />
-                </label>
-              </div>
-            </div>
+            <OriginalPhotos
+              photos={photos}
+              disabled={busy || processing}
+              onUpload={(files) => void upload(files, selected.id)}
+              onDelete={(id) => void deleteItems("images", [id], selected.id)}
+            />
             <section className="generation-box">
               <span className="pill">
                 <Sparkles size={14} /> ESTUDIO AI
@@ -1701,8 +1963,33 @@ export default function Home() {
                 ))}
               </div>
             )}
+            {selectedJobs.some((job) =>
+              downloadableJobs.some((item) => item.id === job.id),
+            ) && (
+              <button
+                className="secondary"
+                disabled={busy || !checkedJobs.length}
+                onClick={() => void downloadMany()}
+              >
+                <Download size={16} />
+                Descargar publicaciones seleccionadas ({checkedJobs.length})
+              </button>
+            )}
             {selectedJobs.map((j) => (
               <div className="job" key={j.id}>
+                {downloadableJobs.some((job) => job.id === j.id) && (
+                  <input
+                    className="selection-checkbox"
+                    type="checkbox"
+                    aria-label={`Seleccionar publicación del ${new Date(j.created_at).toLocaleString("es-AR")}`}
+                    checked={checkedJobs.includes(j.id)}
+                    disabled={
+                      busy ||
+                      (!checkedJobs.includes(j.id) && checkedJobs.length >= 100)
+                    }
+                    onChange={() => toggleJob(j.id)}
+                  />
+                )}
                 <div>
                   <strong>
                     {j.status === "completed"
@@ -1819,6 +2106,23 @@ export default function Home() {
               <div className="notice" role="status">
                 {message}
               </div>
+            )}
+            {editingProductId && (
+              <OriginalPhotos
+                photos={photos}
+                disabled={
+                  busy ||
+                  jobs.some(
+                    (job) =>
+                      job.product_id === editingProductId &&
+                      job.status === "processing",
+                  )
+                }
+                onUpload={(files) => void upload(files, editingProductId)}
+                onDelete={(id) =>
+                  void deleteItems("images", [id], editingProductId)
+                }
+              />
             )}
             <form onSubmit={save}>
               <label>
@@ -1944,9 +2248,11 @@ export default function Home() {
                   placeholder="Notas internas del producto"
                 />
               </label>
-              <p className="muted">
-                Podrás cargar las fotos después de guardar el producto.
-              </p>
+              {!editingProductId && (
+                <p className="muted">
+                  Podrás cargar las fotos después de guardar el producto.
+                </p>
+              )}
               <div className="form-actions">
                 <button
                   type="button"
